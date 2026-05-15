@@ -1,0 +1,793 @@
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import {
+LayoutDashboard, Package, ClipboardCheck, AlertTriangle, Search, Plus, Trash2,
+ChevronLeft, ChevronRight, X, CheckCircle2, XCircle, Settings, ArrowRightLeft,
+Info, Clock, Edit3, Save, RotateCcw, Monitor, FileEdit, Trash, Cloud, CloudOff, ChevronDown
+} from 'lucide-react';
+import { initializeApp } from 'firebase/app';
+import {
+getFirestore, collection, doc, addDoc, deleteDoc, onSnapshot, query,
+updateDoc, serverTimestamp, setDoc, orderBy, where, limit, getDocs
+} from 'firebase/firestore';
+
+// 중요: 모든 기기 동기화를 위해 실제 Firebase 프로젝트의 설정값을 아래에 입력해야 합니다.
+// 현재는 데모를 위해 구조가 설정되어 있으며, 실제 키 입력 시 전 세계 어디서든 실시간 동기화됩니다.
+const firebaseConfig = {
+apiKey: "YOUR_API_KEY",
+authDomain: "dain-mes.firebaseapp.com",
+projectId: "dain-mes",
+storageBucket: "dain-mes.appspot.com",
+messagingSenderId: "123456789",
+appId: "1:123456789:web:abc"
+};
+
+const appId = 'dain-precision-mes-v2';
+let db = null;
+let isFirebaseActive = false;
+
+// 브라우저 내 여러 탭 간 실시간 동기화를 위한 채널 (Firebase 연결 전에도 작동)
+const syncChannel = new BroadcastChannel(${appId}_local_sync`);
+
+// Firebase 초기화 시도 (실제 키 입력 시 활성화됨)
+if (firebaseConfig.apiKey && firebaseConfig.apiKey !== "YOUR_API_KEY") {
+try {
+const app = initializeApp(firebaseConfig);
+db = getFirestore(app);
+isFirebaseActive = true;
+} catch (e) {
+console.error("Firebase 초기화 실패: 로컬 모드로 작동합니다.");
+}
+}
+
+const ROWS_PER_PAGE = 8;
+const INSPECTION_KEYWORDS = ['유해', '기포', '끼임', '크랙', 'G', 'M', 'PT', 'PF'];
+
+const formatNumber = (num) => (Number(num) || 0).toLocaleString();
+const generateId = () => ``${Date.now()}-${Math.random().toString(36).substr(2, 9)};
+
+const getInitialData = (key, defaultValue = []) => {
+try {
+const saved = localStorage.getItem(``${appId}_${key});
+return saved ? JSON.parse(saved) : defaultValue;
+} catch (e) {
+return defaultValue;
+}
+};
+
+const Modal = ({ isOpen, onClose, title, children, footer, type = 'default' }) => {
+if (!isOpen) return null;
+return (
+<div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
+<div className={bg-white rounded-2xl shadow-2xl w-full${type === 'confirm' ? 'max-w-md' : 'max-w-6xl'} max-h-[90vh] overflow-hidden flex flex-col}&gt; &lt;div className={p-4 border-b flex justify-between items-center latex
+{type === 'confirm' ? 'bg-rose-50' : 'bg-slate-50'}`}&gt; &lt;h3 className={`text-lg font-bold 
+
+{type === 'confirm' ? 'text-rose-700' : 'text-gray-800'}`}>{title}</h3>
+<button onClick={onClose} className="p-2 hover:bg-gray-200 rounded-full transition-colors">
+<X size={20} />
+</button>
+</div>
+<div className="p-4 md:p-6 overflow-y-auto flex-1 bg-white custom-scrollbar">
+{children}
+</div>
+{footer && <div className="p-4 border-t bg-slate-50 flex justify-end gap-2 md:gap-3">{footer}</div>}
+</div>
+</div>
+);
+};
+
+const AlertToast = ({ message, type = 'success', onClose }) => {
+useEffect(() => {
+const timer = setTimeout(onClose, 3000);
+return () => clearTimeout(timer);
+}, [onClose]);
+
+return (
+<div className={fixed top-4 right-4 z-[200] p-4 rounded-xl shadow-lg border flex items-center gap-3 animate-in slide-in-from-right duration-300 ${
+type === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-800'
+}`}>
+{type === 'success' ? <CheckCircle2 size={20} /> : <XCircle size={20} />}
+<span className="font-bold text-sm">{message}</span>
+</div>
+);
+};
+
+export default function App() {
+const [activeMenu, setActiveMenu] = useState('dashboard');
+const [activeSubMenu, setActiveSubMenu] = useState('list');
+const [isSidebarOpen, setIsSidebarOpen] = useState(window.innerWidth > 1024);
+const [alerts, setAlerts] = useState([]);
+const [searchTerm, setSearchTerm] = useState('');
+const [selectedItem, setSelectedItem] = useState(null);
+const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
+const [editTarget, setEditTarget] = useState(null);
+const [deleteRequest, setDeleteRequest] = useState({ isOpen: false, coll: null, id: null });
+
+// Data States
+const [products, setProducts] = useState(() => getInitialData('products'));
+const [logs, setLogs] = useState(() => getInitialData('inventory_logs'));
+const [iqcHistory, setIqcHistory] = useState(() => getInitialData('iqc_history'));
+const [selfCheckProducts, setSelfCheckProducts] = useState(() => getInitialData('self_check_products'));
+const [selfChecks, setSelfChecks] = useState(() => getInitialData('self_checks'));
+const [nonConformities, setNonConformities] = useState(() => getInitialData('non_conformities'));
+
+useEffect(() => {
+// 1. Firebase 실시간 동기화 (원격)
+if (isFirebaseActive && db) {
+const sync = (name, setter) => {
+const q = query(collection(db, 'artifacts', appId, 'public', 'data', name), orderBy('timestamp', 'desc'));
+return onSnapshot(q, (snap) => {
+setter(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+});
+};
+const unsubs = [
+sync('products', setProducts), sync('inventory_logs', setLogs),
+sync('iqc_history', setIqcHistory), sync('self_check_products', setSelfCheckProducts),
+sync('self_checks', setSelfChecks), sync('non_conformities', setNonConformities)
+ ];
+return () => unsubs.forEach(u => u());
+}
+
+// 2. 브라우저 탭 간 실시간 동기화 (로컬)
+const handleLocalSync = (event) => {
+const { type, data } = event.data;
+const setters = {
+'products': setProducts, 'inventory_logs': setLogs, 'iqc_history': setIqcHistory,
+'self_check_products': setSelfCheckProducts, 'self_checks': setSelfChecks, 'non_conformities': setNonConformities
+};
+if (setters[type]) setterstype;
+};
+syncChannel.onmessage = handleLocalSync;
+return () => { syncChannel.onmessage = null; };
+}, []);
+
+// 로컬 백업 및 탭 간 전송
+useEffect(() => {
+if (!isFirebaseActive) {
+localStorage.setItem(${appId}_products`, JSON.stringify(products)); localStorage.setItem(`$`{appId}_inventory_logs`, JSON.stringify(logs)); localStorage.setItem(${appId}_iqc_history, JSON.stringify(iqcHistory)); localStorage.setItem({appId}_self_checks, JSON.stringify(selfChecks)); localStorage.setItem(${appId}_non_conformities, JSON.stringify(nonConformities));
+
+// 다른 탭으로 데이터 전송 (탭 간 실시간 동기화)
+syncChannel.postMessage({ type: 'products', data: products });
+syncChannel.postMessage({ type: 'inventory_logs', data: logs });
+syncChannel.postMessage({ type: 'iqc_history', data: iqcHistory });
+syncChannel.postMessage({ type: 'self_check_products', data: selfCheckProducts });
+syncChannel.postMessage({ type: 'self_checks', data: selfChecks });
+syncChannel.postMessage({ type: 'non_conformities', data: nonConformities });
+}
+}, [products, logs, iqcHistory, selfCheckProducts, selfChecks, nonConformities]);
+
+const inventoryState = useMemo(() => {
+const state = {};
+// 1. 기초 재고 설정
+products.forEach(p => {
+state[p.pn] = {
+...p,
+currentStock: Number(p.initialStock || 0)
+};
+});
+
+// 2. IQC 합격 물량 가산
+iqcHistory.forEach(h => {
+if (state[h.pn] && h.result === '합격') {
+state[h.pn].currentStock += Number(h.inQty || 0);
+}
+});
+
+// 3. 수동 입출고 반영
+logs.forEach(l => {
+if (state[l.pn] && l.source !== 'IQC') {
+if (l.type === 'IN') state[l.pn].currentStock += Number(l.qty);
+if (l.type === 'OUT') state[l.pn].currentStock -= Number(l.qty);
+}
+});
+
+// 4. 부적합 물량 차감
+nonConformities.forEach(nc => {
+if (state[nc.pn]) state[nc.pn].currentStock -= Number(nc.qty);
+});
+
+return Object.values(state);
+}, [products, logs, iqcHistory, nonConformities]);
+
+const stats = useMemo(() => ({
+products: products.length,
+iqc: iqcHistory.length,
+nc: nonConformities.length,
+lowStock: inventoryState.filter(p => p.currentStock < (Number(p.safetyStock) || 0)).length
+}), [products, iqcHistory, nonConformities, inventoryState]);
+
+const addAlert = (message, type = 'success') => {
+setAlerts(prev => [...prev, { id: generateId(), message, type }]);
+};
+
+const handleSave = async (coll, data, msg) => {
+const setters = {
+'products': setProducts, 'inventory_logs': setLogs, 'iqc_history': setIqcHistory,
+'self_check_products': setSelfCheckProducts, 'self_checks': setSelfChecks, 'non_conformities': setNonConformities
+};
+
+try {
+if (data.id && !data.id.includes('new-')) {
+// 수정 모드 (Update Existing)
+if (isFirebaseActive && db) {
+await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', coll, data.id), { ...data, updatedAt: serverTimestamp() });
+} else {
+setters[coll](prev => prev.map(item => item.id === data.id ? { ...item, ...data } : item));
+}
+addAlert("수정되었습니다.");
+} else {
+// 신규 등록 (Create New)
+const newId = generateId();
+const payload = { ...data, id: newId, timestamp: { seconds: Date.now()/1000 } };
+
+if (isFirebaseActive && db) {
+await addDoc(collection(db, 'artifacts', appId, 'public', 'data', coll), { ...payload, timestamp: serverTimestamp() });
+} else {
+setters[coll](prev => [payload, ...prev]);
+}
+
+// IQC 합격 시 입출고 내역 자동 생성 로직
+if (coll === 'iqc_history' && data.result === '합격') {
+const logPayload = {
+id: generateId(),
+date: data.date,
+pn: data.pn,
+name: data.name,
+company: data.company,
+type: 'IN',
+qty: data.inQty,
+notes: 'IQC 합격 입고 (자동)',
+source: 'IQC',
+timestamp: { seconds: Date.now()/1000 }
+};
+if (isFirebaseActive && db) await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'inventory_logs'), { ...logPayload, timestamp: serverTimestamp() });
+else setLogs(prev => [logPayload, ...prev]);
+}
+addAlert(msg);
+}
+} catch (e) {
+addAlert("저장 오류가 발생했습니다.", "error");
+}
+setEditTarget(null);
+};
+
+const executeDelete = async () => {
+const { coll, id } = deleteRequest;
+try {
+if (isFirebaseActive && db) await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', coll, id));
+else {
+const setters = {
+'products': setProducts, 'inventory_logs': setLogs, 'iqc_history': setIqcHistory,
+'self_check_products': setSelfCheckProducts, 'self_checks': setSelfChecks, 'non_conformities': setNonConformities
+};
+setters[coll](prev => prev.filter(item => item.id !== id));
+}
+addAlert("성공적으로 삭제되었습니다.");
+} catch (e) { addAlert("삭제에 실패했습니다.", "error"); }
+setDeleteRequest({ isOpen: false, coll: null, id: null });
+};
+
+const menus = [
+{ id: 'dashboard', label: '대시보드', icon: LayoutDashboard },
+{ id: 'inventory', label: '재고 관리', icon: Package, subs: [{ id: 'reg', label: '초기제품등록' }, { id: 'list', label: '제품리스트' }, { id: 'inout', label: '입·출고등록' }, { id: 'history', label: '입·출고내역' }] },
+{ id: 'iqc', label: 'IQC 품질', icon: ClipboardCheck, subs: [{ id: 'reg', label: '입고검사등록' }, { id: 'history', label: '입고검사이력' }] },
+{ id: 'self', label: '자주 검사', icon: ArrowRightLeft, subs: [{ id: 'prod_reg', label: '제품등록' }, { id: 'prod_list', label: '제품리스트' }, { id: 'reg', label: '자주검사등록' }, { id: 'history', label: '자주검사이력' }] },
+{ id: 'nc', label: '공정 부적합', icon: AlertTriangle, subs: [{ id: 'reg', label: '부적합등록' }, { id: 'history', label: '부적합이력' }] }
+];
+
+return (
+<div className="flex h-screen bg-slate-50 font-sans text-slate-900 overflow-hidden relative">
+{/* Mobile Overlay */}
+{isSidebarOpen && window.innerWidth < 1024 && <div className="fixed inset-0 bg-black/50 z-[60] backdrop-blur-sm" onClick={() => setIsSidebarOpen(false)} />}
+
+{/* Sidebar */}
+<aside className={fixed lg:relative top-0 left-0 h-full${isSidebarOpen ? 'w-64 translate-x-0' : 'w-0 lg:w-20 -translate-x-full lg:translate-x-0'} bg-slate-900 text-white transition-all duration-300 flex flex-col z-[70] shadow-2xl}&gt; &lt;div className="p-6 flex items-center gap-3 border-b border-slate-800 overflow-hidden"&gt; &lt;div className="w-8 h-8 bg-indigo-500 rounded-lg flex items-center justify-center shrink-0"&gt;&lt;Monitor size={18} /&gt;&lt;/div&gt; {isSidebarOpen && &lt;h1 className="font-black text-xl tracking-tighter uppercase whitespace-nowrap"&gt;DAIN PRECISION&lt;/h1&gt;} &lt;/div&gt; &lt;nav className="flex-1 overflow-y-auto py-4 px-3 custom-scrollbar"&gt; {menus.map(menu =&gt; ( &lt;div key={menu.id} className="mb-1"&gt; &lt;button onClick={() =&gt; { setActiveMenu(menu.id); if(menu.subs) setActiveSubMenu(menu.subs[0].id); setSearchTerm(''); setEditTarget(null); if (window.innerWidth &lt; 1024 && !menu.subs) setIsSidebarOpen(false); }} className={w-full flex items-center gap-3 p-3 rounded-xl transition-all latex
+{activeMenu === menu.id ? 'bg-indigo-600 shadow-lg text-white' : 'hover:bg-slate-800 text-slate-400'}`}&gt; &lt;menu.icon size={20} /&gt; {isSidebarOpen && &lt;span className="font-bold text-sm whitespace-nowrap"&gt;{menu.label}&lt;/span&gt;} &lt;/button&gt; {isSidebarOpen && activeMenu === menu.id && menu.subs && ( &lt;div className="ml-9 mt-1 space-y-1 animate-in slide-in-from-top-2 duration-200"&gt; {menu.subs.map(sub =&gt; ( &lt;button key={sub.id} onClick={() =&gt; { setActiveSubMenu(sub.id); setEditTarget(null); if (window.innerWidth &lt; 1024) setIsSidebarOpen(false); }} className={`w-full text-left py-2 px-3 rounded-lg text-xs font-semibold 
+
+{activeSubMenu === sub.id ? 'text-white bg-white/10' : 'text-slate-500 hover:text-slate-300'}`}>{sub.label}</button>
+))}
+</div>
+)}
+</div>
+))}
+</nav>
+<button onClick={() => setIsSidebarOpen(!isSidebarOpen)} className="p-4 border-t border-slate-800 flex items-center justify-center hover:bg-slate-800 text-slate-500">{isSidebarOpen ? <ChevronLeft size={20} /> : <ChevronRight size={20} />}</button>
+</aside>
+
+{/* Main Content */}
+<main className="flex-1 flex flex-col min-w-0 bg-white relative">
+<header className="h-16 bg-white border-b flex items-center justify-between px-4 md:px-8 z-40 sticky top-0">
+<div className="flex items-center gap-3">
+<button onClick={() => setIsSidebarOpen(true)} className="lg:hidden p-2 hover:bg-slate-100 rounded-lg"><Monitor size={20} className="text-slate-600" /></button>
+<div className="hidden sm:flex items-center gap-2">
+<span className="text-slate-400 font-bold text-xs uppercase tracking-widest">DAIN</span><ChevronRight size={14} className="text-slate-300" />
+<span className="text-slate-800 font-black text-sm">{menus.find(m => m.id === activeMenu)?.label}</span>
+{activeSubMenu && <><ChevronRight size={14} className="text-slate-300" /><span className="text-indigo-600 font-black text-sm">{menus.find(m => m.id === activeMenu)?.subs?.find(s => s.id === activeSubMenu)?.label}</span></>}
+</div>
+{!isFirebaseActive ? <span className="flex items-center gap-1.5 px-3 py-1 bg-amber-50 text-amber-700 rounded-full text-[10px] font-black border border-amber-200"><CloudOff size={12}/> 로컬 저장 (동기화 안됨)</span> : <span className="flex items-center gap-1.5 px-3 py-1 bg-emerald-50 text-emerald-700 rounded-full text-[10px] font-black border border-emerald-200"><Cloud size={12}/> 모든 기기 실시간 동기화 중</span>}
+</div>
+<div className="relative">
+<Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
+<input type="text" placeholder="통합 검색..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="pl-9 pr-4 py-1.5 bg-slate-100 rounded-full text-xs w-32 md:w-64 focus:ring-2 focus:ring-indigo-500 outline-none border-none" />
+</div>
+</header>
+
+<div className="flex-1 overflow-y-auto p-4 md:p-8 custom-scrollbar">
+{activeMenu === 'dashboard' && <DashboardView stats={stats} onCardClick={(m, s) => { setActiveMenu(m); setActiveSubMenu(s); }} onLowStockClick={() => { setActiveMenu('inventory'); setActiveSubMenu('list'); setSearchTerm('LOW'); }} />}
+
+{activeMenu === 'inventory' && activeSubMenu === 'reg' && <FormView title={editTarget ? "제품 정보 수정" : "초기 제품 등록"} initialData={editTarget} fields={[{ id: 'pn', label: '품번', type: 'text', required: true }, { id: 'name', label: '품명', type: 'text', required: true }, { id: 'safetyStock', label: '안전 재고', type: 'number', default: 0 }, { id: 'initialStock', label: '초기 재고', type: 'number', default: 0 }, { id: 'notes', label: '비고', type: 'textarea' }]} onSubmit={(data) => { handleSave('products', data, "제품이 등록되었습니다."); setActiveSubMenu('list'); }} />}
+{activeMenu === 'inventory' && activeSubMenu === 'list' && <TableView data={inventoryState} columns={['품번', '품명', '현재고', '안전재고', '상태']} searchTerm={searchTerm} onEdit={(row) => { setEditTarget(row); setActiveSubMenu('reg'); }} onDelete={(id) => setDeleteRequest({ isOpen: true, coll: 'products', id })} />}
+
+{activeMenu === 'inventory' && activeSubMenu === 'inout' && <InOutEntryView products={inventoryState} initialData={editTarget} onSave={(items) => { items.forEach(item => handleSave('inventory_logs', item, "입·출고 처리가 완료되었습니다.")); setActiveSubMenu('history'); }} />}
+{activeMenu === 'inventory' && activeSubMenu === 'history' && <TableView data={logs} columns={['날짜', '품번', '품명', '유형', '업체', '수량', '비고']} searchTerm={searchTerm} onEdit={(row) => { setEditTarget(row); setActiveSubMenu('inout'); }} onDelete={(id) => setDeleteRequest({ isOpen: true, coll: 'inventory_logs', id })} />}
+
+{activeMenu === 'iqc' && activeSubMenu === 'reg' && <IQCRegistrationView products={inventoryState} history={iqcHistory} initialData={editTarget} onSave={(data) => { handleSave('iqc_history', data, "입고 검사가 저장되었습니다."); setActiveSubMenu('history'); }} />}
+{activeMenu === 'iqc' && activeSubMenu === 'history' && <TableView data={iqcHistory} columns={['검사일자', '품번', '품명', '업체명', '입고량', '판정']} searchTerm={searchTerm} onRowClick={(item) => { setSelectedItem(item); setIsDetailModalOpen(true); }} onEdit={(row) => { setEditTarget(row); setActiveSubMenu('reg'); }} onDelete={(id) => setDeleteRequest({ isOpen: true, coll: 'iqc_history', id })} />}
+
+{activeMenu === 'self' && activeSubMenu === 'prod_reg' && <FormView title="자주검사 제품 등록" initialData={editTarget} fields={[{ id: 'pn', label: '품번', type: 'text', required: true }, { id: 'name', label: '품명', type: 'text', required: true }, { id: 'notes', label: '비고', type: 'textarea' }]} onSubmit={(data) => { handleSave('self_check_products', data, "자주검사 제품이 등록되었습니다."); setActiveSubMenu('prod_list'); }} />}
+{activeMenu === 'self' && activeSubMenu === 'prod_list' && <TableView data={selfCheckProducts} columns={['품번', '품명', '비고']} searchTerm={searchTerm} onEdit={(row) => { setEditTarget(row); setActiveSubMenu('prod_reg'); }} onDelete={(id) => setDeleteRequest({ isOpen: true, coll: 'self_check_products', id })} />}
+{activeMenu === 'self' && activeSubMenu === 'reg' && <SelfCheckView products={selfCheckProducts} history={selfChecks} initialData={editTarget} onSave={(data) => { handleSave('self_checks', data, "자주검사 일보가 저장되었습니다."); setActiveSubMenu('history'); }} />}
+{activeMenu === 'self' && activeSubMenu === 'history' && <TableView data={selfChecks} columns={['검사일자', '품번', '품명', '판정', '검사자', '체크시간']} searchTerm={searchTerm} onRowClick={(item) => { setSelectedItem(item); setIsDetailModalOpen(true); }} onEdit={(row) => { setEditTarget(row); setActiveSubMenu('reg'); }} onDelete={(id) => setDeleteRequest({ isOpen: true, coll: 'self_checks', id })} />}
+
+{activeMenu === 'nc' && activeSubMenu === 'reg' && <FormView title="부적합 등록" initialData={editTarget} fields={[{ id: 'date', label: '일자', type: 'date', default: new Date().toISOString().split('T')[0] }, { id: 'pn', label: '품번', type: 'select', options: inventoryState.map(p => ({ value: p.pn, label: ${p.pn} (${p.name}) })) }, { id: 'company', label: '업체', type: 'text' }, { id: 'qty', label: '불량수량', type: 'number' }, { id: 'cause', label: '부적합 원인', type: 'textarea' }, { id: 'action', label: '조치 내용', type: 'textarea' }]} onSubmit={(data) => { const prod = products.find(p => p.pn === data.pn); handleSave('non_conformities', { ...data, name: prod?.name || '' }, "부적합 정보가 등록되었습니다."); setActiveSubMenu('history'); }} />}
+{activeMenu === 'nc' && activeSubMenu === 'history' && <TableView data={nonConformities} columns={['일자', '품번', '품명', '업체', '수량', '원인']} searchTerm={searchTerm} onEdit={(row) => { setEditTarget(row); setActiveSubMenu('reg'); }} onDelete={(id) => setDeleteRequest({ isOpen: true, coll: 'non_conformities', id })} />}
+</div>
+</main>
+
+{}
+<Modal isOpen={isDetailModalOpen} onClose={() => setIsDetailModalOpen(false)} title="상세 내역 보기"><DetailView item={selectedItem} /></Modal>
+
+<Modal
+isOpen={deleteRequest.isOpen}
+onClose={() => setDeleteRequest({ isOpen: false, coll: null, id: null })}
+title="데이터 삭제 확인"
+type="confirm"
+footer={(
+<div className="flex w-full gap-2">
+<button onClick={() => setDeleteRequest({ isOpen: false, coll: null, id: null })} className="flex-1 px-4 py-3 bg-slate-100 text-slate-600 rounded-xl font-bold">취소</button>
+<button onClick={executeDelete} className="flex-1 px-4 py-3 bg-rose-600 text-white rounded-xl font-bold shadow-lg">삭제하기</button>
+</div>
+)}
+>
+<div className="text-center py-4">
+<div className="w-12 h-12 bg-rose-100 text-rose-600 rounded-full flex items-center justify-center mx-auto mb-4 animate-bounce"><Trash2 size={24} /></div>
+<h4 className="text-lg font-black text-slate-800 mb-2">정말 삭제하시겠습니까?</h4>
+<p className="text-xs text-slate-500 leading-relaxed">삭제된 데이터는 즉시 모든 기기에서 제거되며,<br/>재고 합산 결과에도 실시간으로 반영됩니다.</p>
+</div>
+</Modal>
+
+<div className="fixed top-4 right-4 z-[200] flex flex-col gap-2">
+{alerts.map(a => <AlertToast key={a.id} {...a} onClose={() => setAlerts(p => p.filter(x => x.id !== a.id))} />)}
+</div>
+
+<style>{.custom-scrollbar::-webkit-scrollbar { width: 4px; height: 4px; } .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; } .custom-scrollbar::-webkit-scrollbar-track { background: transparent; } @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } } .animate-fade-in { animation: fade-in 0.3s ease-out; }}</style>
+</div>
+);
+}
+
+function DashboardView({ stats, onCardClick, onLowStockClick }) {
+const cards = [
+{ label: '운영 품목', value: stats.products, icon: Package, color: 'indigo', path: ['inventory', 'list'] },
+{ label: 'IQC 누적', value: stats.iqc, icon: ClipboardCheck, color: 'emerald', path: ['iqc', 'history'] },
+{ label: '부적합 누적', value: stats.nc, icon: AlertTriangle, color: 'rose', path: ['nc', 'history'] },
+{ label: '재고 부족', value: stats.lowStock, icon: Clock, color: 'amber', isSpecial: true, path: [] }
+];
+return (
+<div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+<div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+{cards.map((card, i) => (
+<button key={i} onClick={() => card.isSpecial ? onLowStockClick() : (card.path && card.path.length >= 2 && onCardClick(card.path[0], card.path[1]))} className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm hover:shadow-xl hover:-translate-y-1 transition-all text-left group">
+<div className={w-12 h-12 rounded-2xl bg-${card.color}-100 flex items-center justify-center text-${card.color}-600 mb-4 group-hover:scale-110 transition-transform}><card.icon size={24} /></div>
+<p className="text-slate-400 font-bold text-[10px] uppercase tracking-widest mb-1">{card.label}</p>
+<p className="text-3xl font-black text-slate-800">{formatNumber(card.value)}</p>
+</button>
+))}
+</div>
+<div className="bg-slate-900 text-white p-8 rounded-3xl shadow-2xl relative overflow-hidden">
+<div className="relative z-10">
+<h2 className="text-2xl font-black mb-2">DAIN PRECISION MES v2.5</h2>
+<p className="text-slate-400 text-sm max-w-md font-medium leading-relaxed">모든 기기 실시간 동기화 시스템. 현장에서의 데이터 입력이 즉시 관리자 화면에 공유됩니다.</p>
+</div>
+<div className="absolute top-0 right-0 p-8 opacity-10"><Monitor size={120} /></div>
+</div>
+</div>
+);
+}
+
+function TableView({ data, columns, searchTerm, onDelete, onEdit, onRowClick }) {
+const [page, setPage] = useState(1);
+const filtered = useMemo(() => {
+return data.filter(item => {
+if (searchTerm === 'LOW') return Number(item.currentStock) < Number(item.safetyStock);
+return Object.values(item).some(v => String(v).toLowerCase().includes(searchTerm.toLowerCase()));
+});
+}, [data, searchTerm]);
+
+const paginated = filtered.slice((page - 1) * ROWS_PER_PAGE, page * ROWS_PER_PAGE);
+const totalPages = Math.ceil(filtered.length / ROWS_PER_PAGE) || 1;
+
+const renderVal = (row, col) => {
+const val = {
+'품번': row.pn, '품명': row.name, '현재고': formatNumber(row.currentStock), '안전재고': formatNumber(row.safetyStock),
+'상태': (Number(row.currentStock) < Number(row.safetyStock)) ? <span className="px-2 py-0.5 rounded-full text-[10px] bg-rose-100 text-rose-700 font-black">부족</span> : <span className="px-2 py-0.5 rounded-full text-[10px] bg-emerald-100 text-emerald-700 font-black">정상</span>,
+'날짜': row.date, '일자': row.date, '검사일자': row.date, '유형': row.type === 'IN' ? '입고' : '출고', '업체': row.company, '업체명': row.company, '수량': formatNumber(row.qty), '입고량': formatNumber(row.inQty),
+'판정': <span className={font-black ${row.result === '합격' || row.result === 'OK' ? 'text-emerald-600' : 'text-rose-600'}`}>{row.result}</span>,
+'검사자': row.inspector, '원인': row.cause, '비고': row.notes || '-'
+};
+return val[col] || row[col] || '-';
+};
+
+return (
+<div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col animate-in fade-in duration-300">
+<div className="overflow-x-auto custom-scrollbar">
+<table className="w-full text-left text-sm whitespace-nowrap">
+<thead className="bg-slate-50 border-b">
+<tr>
+{columns.map(c => <th key={c} className="px-6 py-4 font-black text-slate-500 uppercase tracking-widest text-[10px]">{c}</th>)}
+<th className="px-6 py-4 text-right text-[10px] uppercase font-black text-slate-500">관리</th>
+</tr>
+</thead>
+<tbody className="divide-y divide-slate-100">
+{paginated.length === 0 ? (
+<tr><td colSpan={columns.length + 1} className="py-20 text-center text-slate-400 font-bold text-xs uppercase tracking-widest">데이터가 없습니다</td></tr>
+) : paginated.map((row) => (
+<tr key={row.id} onClick={() => onRowClick ? onRowClick(row) : (onEdit && onEdit(row))} className="group hover:bg-slate-50 transition-colors cursor-pointer">
+{columns.map(c => <td key={c} className="px-6 py-4 font-bold text-slate-700">{renderVal(row, c)}</td>)}
+<td className="px-6 py-4 text-right">
+<div className="flex justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+<button onClick={(e) => { e.stopPropagation(); onEdit(row); }} className="p-2 text-indigo-500 hover:bg-indigo-50 rounded-lg"><Edit3 size={16} /></button>
+<button onClick={(e) => { e.stopPropagation(); onDelete(row.id); }} className="p-2 text-rose-500 hover:bg-rose-50 rounded-lg"><Trash2 size={16} /></button>
+</div>
+</td>
+</tr>
+))}
+</tbody>
+</table>
+</div>
+<div className="p-4 bg-slate-50 border-t flex justify-between items-center text-[10px] font-black text-slate-400">
+<div className="flex gap-1">
+{[...Array(totalPages)].map((_, i) => (
+<button key={i} onClick={() => setPage(i+1)} className={w-8 h-8 rounded-lg border transition-all${page === i+1 ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white border-slate-200 hover:bg-slate-100'}`}>{i+1}</button>
+))}
+</div>
+<span className="uppercase">Total: {filtered.length} items</span>
+</div>
+</div>
+);
+}
+
+function DetailView({ item }) {
+if (!item) return null;
+const labels = { pn: '품번', name: '품명', date: '일자', company: '업체', qty: '수량', result: '판정', inspector: '검사자', notes: '비고', inQty: '입고량', cause: '원인', action: '조치' };
+return (
+<div className="space-y-6">
+<div className="grid grid-cols-2 md:grid-cols-4 gap-4 p-6 bg-slate-50 rounded-2xl border border-slate-200 shadow-inner">
+{Object.entries(item).map(([k, v]) => {
+if (['id', 'items', 'timestamp', 'timeBlocks', 'updatedAt', 'source'].includes(k)) return null;
+return (
+<div key={k}>
+<p className="text-[10px] font-black text-slate-400 uppercase tracking-tighter mb-1">{labels[k] || k}</p>
+<p className="text-slate-800 font-bold text-sm">{String(v)}</p>
+</div>
+);
+})}
+</div>
+{item.items && (
+<div className="border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
+<div className="bg-slate-50 px-4 py-3 border-b flex items-center gap-2"><ClipboardCheck size={16} className="text-indigo-600"/><span className="text-xs font-black text-slate-800">검사 세부 결과</span></div>
+<table className="w-full text-sm">
+<thead className="bg-slate-50/50 border-b">
+<tr className="text-[10px] font-black text-slate-400 uppercase">
+<th className="px-4 py-3 text-left">항목 / 방법</th>
+<th className="px-4 py-3 text-center">검사기준 (Min ~ Max)</th>
+<th className="px-4 py-3 text-center">측정 데이터</th>
+<th className="px-4 py-3 text-center w-20">판정</th>
+</tr>
+</thead>
+<tbody className="divide-y divide-slate-100">
+{item.items.map((it, idx) => (
+<tr key={idx} className="hover:bg-slate-50/30 transition-colors">
+<td className="px-4 py-3">
+<p className="font-bold text-slate-700">{it.item}</p>
+<p className="text-[10px] text-slate-400 font-medium">{it.method || '-'}</p>
+</td>
+<td className="px-4 py-3 text-center text-slate-500 font-medium">
+{it.criteria ? ${it.criteria} : ''} {it.lower || it.upper ?(${it.lower || '-'} ~ ${it.upper || '-'}): ''} &lt;/td&gt; &lt;td className="px-4 py-3 text-center font-black text-slate-800"&gt;{it.input}&lt;/td&gt; &lt;td className="px-4 py-3 text-center"&gt; &lt;span className={px-2 py-0.5 rounded-full text-[10px] font-black ${it.judgement === 'OK' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}}>{it.judgement}</span>
+</td>
+</tr>
+))}
+</tbody>
+</table>
+</div>
+)}
+</div>
+);
+}
+
+function FormView({ title, fields, onSubmit, initialData }) {
+const [formData, setFormData] = useState(initialData || fields.reduce((acc, f) => ({ ...acc, [f.id]: f.default || '' }), {}));
+return (
+<div className="max-w-3xl mx-auto bg-white p-8 md:p-12 rounded-3xl border border-slate-200 shadow-xl animate-in zoom-in-95">
+<h2 className="text-3xl font-black mb-10 text-slate-800 tracking-tight">{title}</h2>
+<div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-10">
+{fields.map(f => (
+<div key={f.id} className={${f.type === 'textarea' ? 'md:col-span-2' : ''}`}>
+<label className="text-[10px] font-black text-slate-400 uppercase ml-1 block mb-2">{f.label}</label>
+{f.type === 'select' ? (
+<select value={formData[f.id]} onChange={e => setFormData({ ...formData, [f.id]: e.target.value })} className="w-full p-4 bg-slate-50 border border-transparent rounded-2xl text-sm font-bold focus:ring-2 focus:ring-indigo-500 focus:bg-white outline-none transition-all shadow-sm">
+<option value="">-- 선택 --</option>
+{f.options.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+</select>
+) : f.type === 'textarea' ? (
+<textarea value={formData[f.id]} onChange={e => setFormData({ ...formData, [f.id]: e.target.value })} className="w-full p-4 bg-slate-50 border border-transparent rounded-2xl h-24 text-sm font-bold focus:ring-2 focus:ring-indigo-500 focus:bg-white outline-none transition-all shadow-sm" />
+) : (
+<input type={f.type} value={formData[f.id]} onChange={e => setFormData({ ...formData, [f.id]: e.target.value })} className="w-full p-4 bg-slate-50 border border-transparent rounded-2xl text-sm font-bold focus:ring-2 focus:ring-indigo-500 focus:bg-white outline-none transition-all shadow-sm" />
+)}
+</div>
+))}
+</div>
+<button onClick={() => onSubmit(formData)} className="w-full py-5 bg-slate-900 text-white rounded-2xl font-black text-base hover:bg-indigo-700 transition-all flex items-center justify-center gap-2 shadow-lg active:scale-95"><Save size={20} /> 데이터 저장</button>
+</div>
+);
+}
+
+function InOutEntryView({ products, onSave, initialData }) {
+const [rows, setRows] = useState(initialData ? [initialData] : [{ date: new Date().toISOString().split('T')[0], pn: '', name: '', company: '', type: 'IN', qty: 0, notes: '', source: 'Manual' }]);
+const update = (idx, f, v) => {
+const next = [...rows];
+next[idx][f] = v;
+if (f === 'pn') {
+const prod = products.find(p => p.pn === v);
+next[idx].name = prod?.name || '';
+}
+setRows(next);
+};
+return (
+<div className="bg-white rounded-3xl border border-slate-200 p-8 shadow-sm max-w-5xl mx-auto">
+<div className="flex justify-between items-center mb-8">
+<h2 className="text-2xl font-black text-slate-800">입·출고 내역 등록</h2>
+{!initialData && <button onClick={() => setRows([...rows, { ...rows[0], pn: '', name: '', qty: 0 }])} className="px-4 py-2 bg-indigo-50 text-indigo-700 rounded-xl text-xs font-black hover:bg-indigo-100 flex items-center gap-2"><Plus size={16}/> 제품 추가</button>}
+</div>
+<div className="space-y-4 mb-10">
+{rows.map((row, idx) => (
+<div key={idx} className="grid grid-cols-2 md:grid-cols-6 gap-3 p-5 bg-slate-50 rounded-2xl relative border border-slate-100 shadow-sm group">
+<div className="col-span-1">
+<label className="text-[10px] font-black text-slate-400 block mb-1">날짜</label>
+<input type="date" value={row.date} onChange={e => update(idx, 'date', e.target.value)} className="w-full text-xs p-2.5 bg-white rounded-xl border border-slate-200 font-bold outline-none"/>
+</div>
+<div className="col-span-1">
+<label className="text-[10px] font-black text-slate-400 block mb-1">품번</label>
+<select value={row.pn} onChange={e => update(idx, 'pn', e.target.value)} className="w-full text-xs p-2.5 bg-white rounded-xl border border-slate-200 font-bold outline-none">
+<option value="">품번 선택</option>
+{products.map(p => <option key={p.pn} value={p.pn}>{p.pn}</option>)}
+</select>
+</div>
+<div className="col-span-1">
+<label className="text-[10px] font-black text-slate-400 block mb-1">유형</label>
+<select value={row.type} onChange={e => update(idx, 'type', e.target.value)} className="w-full text-xs p-2.5 bg-white rounded-xl border border-slate-200 font-bold outline-none">
+<option value="IN">입고 (+)</option>
+<option value="OUT">출고 (-)</option>
+</select>
+</div>
+<div className="col-span-1">
+<label className="text-[10px] font-black text-slate-400 block mb-1">수량</label>
+<input type="number" value={row.qty} onChange={e => update(idx, 'qty', e.target.value)} className="w-full text-xs p-2.5 bg-white rounded-xl border border-slate-200 font-bold outline-none"/>
+</div>
+<div className="col-span-2">
+<label className="text-[10px] font-black text-slate-400 block mb-1">업체 및 비고</label>
+<input type="text" placeholder="업체명 또는 비고" value={row.company} onChange={e => update(idx, 'company', e.target.value)} className="w-full text-xs p-2.5 bg-white rounded-xl border border-slate-200 font-bold outline-none"/>
+</div>
+{!initialData && rows.length > 1 && <button onClick={() => setRows(rows.filter((_, i) => i !== idx))} className="absolute -right-2 -top-2 w-7 h-7 bg-rose-500 text-white rounded-full flex items-center justify-center shadow-lg hover:scale-110 transition-transform"><X size={14}/></button>}
+</div>
+))}
+</div>
+<button onClick={() => onSave(rows)} className="w-full py-5 bg-slate-900 text-white rounded-2xl font-black text-base hover:bg-indigo-700 transition-all flex items-center justify-center gap-2 shadow-xl active:scale-95"><Save size={20} /> 전체 저장</button>
+</div>
+);
+}
+
+function IQCRegistrationView({ products, history, onSave, initialData }) {
+const [formData, setFormData] = useState(initialData || { date: new Date().toISOString().split('T')[0], pn: '', name: '', company: '', inQty: 0, items: [], notes: '' });
+
+const handlePnChange = (pn) => {
+// 해당 품번의 가장 최근 검사 이력을 찾아 검사 항목과 기준을 자동으로 불러옴
+const last = [...history].filter(h => h.pn === pn).sort((a,b) => (b.timestamp?.seconds || 0) - (a.timestamp?.seconds || 0))[0];
+setFormData(prev => ({
+...prev, pn, name: products.find(p => p.pn === pn)?.name || '',
+items: last?.items?.map(it => ({ ...it, input: '', judgement: '' })) || []
+}));
+};
+
+const updateItem = (idx, field, val) => {
+const next = [...formData.items];
+next[idx][field] = val;
+if (field === 'input') {
+const it = next[idx];
+const checkVal = (it.criteria || '') + (it.item || '');
+if (INSPECTION_KEYWORDS.some(k => checkVal.includes(k))) {
+it.judgement = val;
+} else {
+const num = parseFloat(val);
+const lower = parseFloat(it.lower);
+const upper = parseFloat(it.upper);
+if (!isNaN(num) && !isNaN(lower) && !isNaN(upper)) it.judgement = (num >= lower && num <= upper) ? 'OK' : 'NG';
+else if (!isNaN(num) && isNaN(lower) && !isNaN(upper)) it.judgement = (num <= upper) ? 'OK' : 'NG';
+else if (!isNaN(num) && !isNaN(lower) && isNaN(upper)) it.judgement = (num >= lower) ? 'OK' : 'NG';
+}
+}
+setFormData(p => ({ ...p, items: next }));
+};
+
+const totalRes = formData.items.length > 0 && formData.items.every(it => it.judgement === 'OK') ? '합격' : '불합격';
+
+return (
+<div className="bg-white rounded-3xl border border-slate-200 p-8 shadow-sm max-w-6xl mx-auto animate-in zoom-in-95">
+<h2 className="text-3xl font-black mb-8 flex items-center gap-2 text-slate-800"><ClipboardCheck className="text-indigo-600"/> 입고 검사 성적서 등록</h2>
+<div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+<div className="space-y-1"><label className="text-[10px] font-black text-slate-400">검사일자</label><input type="date" value={formData.date} onChange={e => setFormData(p => ({ ...p, date: e.target.value }))} className="w-full p-4 bg-slate-50 rounded-2xl text-xs font-bold border-none outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm"/></div>
+<div className="space-y-1"><label className="text-[10px] font-black text-slate-400">품번 선택</label>
+<select value={formData.pn} onChange={e => handlePnChange(e.target.value)} className="w-full p-4 bg-slate-50 rounded-2xl text-xs font-bold border-none outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm">
+<option value="">품번 선택</option>{products.map(p => <option key={p.pn} value={p.pn}>{p.pn}</option>)}
+</select>
+</div>
+<div className="space-y-1"><label className="text-[10px] font-black text-slate-400">입고수량</label><input type="number" value={formData.inQty} onChange={e => setFormData(p => ({ ...p, inQty: e.target.value }))} className="w-full p-4 bg-slate-50 rounded-2xl text-xs font-bold border-none outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm"/></div>
+<div className="space-y-1"><label className="text-[10px] font-black text-slate-400">공급업체</label><input type="text" placeholder="업체명 입력" value={formData.company} onChange={e => setFormData(p => ({ ...p, company: e.target.value }))} className="w-full p-4 bg-slate-50 rounded-2xl text-xs font-bold border-none outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm"/></div>
+</div>
+
+<div className="flex justify-between items-center mb-4">
+<h3 className="font-black text-slate-800 text-sm tracking-tight">검사 세부 항목 (IQC Standard)</h3>
+<button onClick={() => setFormData(p => ({ ...p, items: [...p.items, { item: '', method: '', criteria: '', upper: '', lower: '', input: '', judgement: '' }] }))} className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 text-white rounded-xl text-[10px] font-black active:scale-95 transition-all shadow-md"><Plus size={14}/> 항목 추가</button>
+</div>
+
+<div className="border border-slate-200 rounded-2xl overflow-x-auto mb-8 bg-slate-50 shadow-inner">
+<table className="w-full text-xs min-w-[900px]">
+<thead className="bg-slate-100/80 border-b">
+<tr className="text-[10px] font-black text-slate-500 uppercase tracking-widest">
+<th className="p-4 text-left">검사항목 / 방법</th>
+<th className="p-4 text-center">검사기준</th>
+<th className="p-4 text-center w-40">Min ~ Max (수치)</th>
+<th className="p-4 text-center">데이터 입력</th>
+<th className="p-4 w-12"></th>
+</tr>
+</thead>
+<tbody className="divide-y divide-slate-200">
+{formData.items.map((it, idx) => {
+const isSmart = INSPECTION_KEYWORDS.some(k => (it.criteria || '').includes(k) || (it.item || '').includes(k));
+return (
+<tr key={idx} className="hover:bg-white transition-colors">
+<td className="p-3 space-y-1">
+<input type="text" placeholder="항목명" value={it.item} onChange={e => updateItem(idx, 'item', e.target.value)} className="w-full bg-transparent font-bold outline-none focus:text-indigo-600"/>
+<input type="text" placeholder="검사방법" value={it.method} onChange={e => updateItem(idx, 'method', e.target.value)} className="w-full bg-transparent text-[10px] text-slate-400 font-medium outline-none"/>
+</td>
+<td className="p-3"><input type="text" placeholder="기준 문구" value={it.criteria} onChange={e => updateItem(idx, 'criteria', e.target.value)} className="w-full text-center bg-transparent font-bold outline-none"/></td>
+<td className="p-3">
+<div className="flex gap-1 justify-center items-center">
+<input type="number" placeholder="Min" value={it.lower} onChange={e => updateItem(idx, 'lower', e.target.value)} className="w-16 p-1.5 bg-white rounded-lg border border-slate-200 text-center font-bold outline-none focus:border-indigo-400"/>
+<span className="text-slate-300">~</span>
+<input type="number" placeholder="Max" value={it.upper} onChange={e => updateItem(idx, 'upper', e.target.value)} className="w-16 p-1.5 bg-white rounded-lg border border-slate-200 text-center font-bold outline-none focus:border-indigo-400"/>
+</div>
+</td>
+<td className="p-3 text-center">
+{isSmart ? (
+<div className="flex gap-2 justify-center">
+<button onClick={() => updateItem(idx, 'input', 'OK')} className={px-5 py-2 rounded-xl text-[10px] font-black transition-all${it.input === 'OK' ? 'bg-emerald-600 text-white shadow-lg' : 'bg-white text-slate-400 border border-slate-200 hover:bg-slate-50'}}&gt;OK&lt;/button&gt; &lt;button onClick={() =&gt; updateItem(idx, 'input', 'NG')} className={px-5 py-2 rounded-xl text-[10px] font-black transition-all latex
+{it.input === 'NG' ? 'bg-rose-600 text-white shadow-lg' : 'bg-white text-slate-400 border border-slate-200 hover:bg-slate-50'}`}&gt;NG&lt;/button&gt; &lt;/div&gt; ) : ( &lt;input type="number" placeholder="측정치" value={it.input} onChange={e =&gt; updateItem(idx, 'input', e.target.value)} className="w-24 p-2.5 bg-white rounded-xl text-center font-black border border-slate-200 shadow-sm focus:ring-2 focus:ring-indigo-500 outline-none transition-all"/&gt; )} &lt;/td&gt; &lt;td className="p-3 text-center"&gt;&lt;button onClick={() =&gt; setFormData(p =&gt; ({ ...p, items: p.items.filter((_, i) =&gt; i !== idx) }))} className="text-slate-300 hover:text-rose-600 transition-colors"&gt;&lt;Trash2 size={16}/&gt;&lt;/button&gt;&lt;/td&gt; &lt;/tr&gt; ); })} &lt;/tbody&gt; &lt;/table&gt; &lt;/div&gt; &lt;div className="flex flex-col md:flex-row gap-6 items-end"&gt; &lt;textarea placeholder="검사 비고 및 특이사항 입력..." value={formData.notes} onChange={e =&gt; setFormData(p =&gt; ({ ...p, notes: e.target.value }))} className="flex-1 p-5 bg-slate-50 rounded-3xl h-24 text-xs font-bold border-none outline-none focus:ring-2 focus:ring-indigo-500 shadow-inner"/&gt; &lt;div className="text-right flex flex-col items-end gap-4 w-full md:w-auto shrink-0"&gt; &lt;div className="flex items-center gap-3"&gt; &lt;p className="text-xs font-black text-slate-400 uppercase tracking-widest"&gt;Final Judgement&lt;/p&gt; &lt;span className={`px-6 py-2 rounded-full font-black text-sm shadow-sm 
+
+{totalRes === '합격' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>{totalRes}</span>
+</div>
+<button onClick={() => onSave({ ...formData, result: totalRes })} className="w-full md:w-auto px-12 py-5 bg-slate-900 text-white rounded-2xl font-black text-base hover:bg-indigo-700 transition-all flex items-center justify-center gap-3 shadow-xl active:scale-95"><Save size={20} /> 검사 저장</button>
+</div>
+</div>
+</div>
+);
+}
+
+function SelfCheckView({ products, history, onSave, initialData }) {
+const [formData, setFormData] = useState(initialData || { date: new Date().toISOString().split('T')[0], inspector: '', pn: '', name: '', timeBlocks: [], items: [], notes: '' });
+const TIMES = ['08:00', '10:00', '12:00', '14:00', '16:00', '18:00', '20:00'];
+
+const handlePnChange = (pn) => {
+const last = [...history].filter(h => h.pn === pn).sort((a,b) => (b.timestamp?.seconds || 0) - (a.timestamp?.seconds || 0))[0];
+setFormData(prev => ({
+...prev, pn, name: products.find(p => p.pn === pn)?.name || '',
+items: last?.items?.map(it => ({ ...it, input: '', judgement: '' })) || []
+}));
+};
+
+const updateItem = (idx, field, val) => {
+const next = [...formData.items];
+next[idx][field] = val;
+if (field === 'input') {
+const it = next[idx];
+const checkVal = (it.criteria || '') + (it.item || '');
+if (INSPECTION_KEYWORDS.some(k => checkVal.includes(k))) it.judgement = val;
+else {
+const num = parseFloat(val);
+const lower = parseFloat(it.lower);
+const upper = parseFloat(it.upper);
+if (!isNaN(num) && !isNaN(lower) && !isNaN(upper)) it.judgement = (num >= lower && num <= upper) ? 'OK' : 'NG';
+else if (!isNaN(num) && isNaN(lower) && !isNaN(upper)) it.judgement = (num <= upper) ? 'OK' : 'NG';
+else if (!isNaN(num) && !isNaN(lower) && isNaN(upper)) it.judgement = (num >= lower) ? 'OK' : 'NG';
+}
+}
+setFormData(p => ({ ...p, items: next }));
+};
+
+const totalRes = formData.items.length > 0 && formData.items.every(it => it.judgement === 'OK') ? 'OK' : 'NG';
+
+return (
+<div className="bg-white rounded-3xl border border-slate-200 p-8 shadow-sm max-w-6xl mx-auto">
+<h2 className="text-3xl font-black mb-8 flex items-center gap-2 text-slate-800"><ArrowRightLeft className="text-indigo-600"/> 자주 검사 일보 (Self Check)</h2>
+<div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+<div className="space-y-1"><label className="text-[10px] font-black text-slate-400">검사일자</label><input type="date" value={formData.date} onChange={e => setFormData(p => ({ ...p, date: e.target.value }))} className="w-full p-4 bg-slate-50 rounded-2xl text-xs font-bold border-none outline-none shadow-sm focus:ring-2 focus:ring-indigo-500 transition-all"/></div>
+<div className="space-y-1"><label className="text-[10px] font-black text-slate-400">검사자</label><input type="text" placeholder="성함 입력" value={formData.inspector} onChange={e => setFormData(p => ({ ...p, inspector: e.target.value }))} className="w-full p-4 bg-slate-50 rounded-2xl text-xs font-bold border-none outline-none shadow-sm focus:ring-2 focus:ring-indigo-500 transition-all"/></div>
+<div className="col-span-2 space-y-1"><label className="text-[10px] font-black text-slate-400">품번 선택</label>
+<select value={formData.pn} onChange={e => handlePnChange(e.target.value)} className="w-full p-4 bg-slate-50 rounded-2xl text-xs font-bold border-none outline-none shadow-sm focus:ring-2 focus:ring-indigo-500 transition-all">
+<option value="">품번 선택</option>{products.map(p => <option key={p.pn} value={p.pn}>{p.pn} ({p.name})</option>)}
+</select>
+</div>
+</div>
+<div className="mb-8">
+<label className="text-[10px] font-black text-slate-400 mb-3 block uppercase tracking-widest">검사 시간 블록 (2시간 간격)</label>
+<div className="flex flex-wrap gap-2">
+{TIMES.map(t => (
+<button key={t} onClick={() => setFormData(p => ({ ...p, timeBlocks: p.timeBlocks.includes(t) ? p.timeBlocks.filter(x => x !== t) : [...p.timeBlocks, t] }))} className={px-5 py-2.5 rounded-2xl text-[10px] font-black transition-all ${formData.timeBlocks.includes(t) ? 'bg-indigo-600 text-white shadow-lg scale-105' : 'bg-slate-50 text-slate-400 hover:bg-slate-100 active:scale-95'}`}>{t}</button>
+))}
+</div>
+</div>
+
+<div className="flex justify-between items-center mb-4">
+<h3 className="font-black text-slate-800 text-sm tracking-tight">검사 세부 항목</h3>
+<button onClick={() => setFormData(p => ({ ...p, items: [...p.items, { item: '', method: '', criteria: '', upper: '', lower: '', input: '', judgement: '' }] }))} className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 text-white rounded-xl text-[10px] font-black active:scale-95 transition-all shadow-md"><Plus size={14}/> 항목 추가</button>
+</div>
+
+<div className="border border-slate-200 rounded-2xl overflow-x-auto mb-8 bg-slate-50 shadow-inner">
+<table className="w-full text-xs min-w-[900px]">
+<thead className="bg-slate-100/80 border-b">
+<tr className="text-[10px] font-black text-slate-500 uppercase tracking-widest">
+<th className="p-4 text-left">검사항목 / 방법</th>
+<th className="p-4 text-center">검사기준</th>
+<th className="p-4 text-center w-40">Min ~ Max</th>
+<th className="p-4 text-center">데이터 입력</th>
+<th className="p-4 w-12"></th>
+</tr>
+</thead>
+<tbody className="divide-y divide-slate-200">
+{formData.items.map((it, idx) => {
+const isSmart = INSPECTION_KEYWORDS.some(k => (it.criteria || '').includes(k) || (it.item || '').includes(k));
+return (
+<tr key={idx} className="hover:bg-white transition-colors">
+<td className="p-3 space-y-1">
+<input type="text" placeholder="항목명" value={it.item} onChange={e => updateItem(idx, 'item', e.target.value)} className="w-full bg-transparent font-bold outline-none focus:text-indigo-600"/>
+<input type="text" placeholder="방법" value={it.method} onChange={e => updateItem(idx, 'method', e.target.value)} className="w-full bg-transparent text-[10px] text-slate-400 font-medium outline-none"/>
+</td>
+<td className="p-3"><input type="text" placeholder="기준" value={it.criteria} onChange={e => updateItem(idx, 'criteria', e.target.value)} className="w-full text-center bg-transparent font-bold outline-none"/></td>
+<td className="p-3">
+<div className="flex gap-1 justify-center items-center">
+<input type="number" placeholder="Min" value={it.lower} onChange={e => updateItem(idx, 'lower', e.target.value)} className="w-16 p-1.5 bg-white rounded-lg border border-slate-200 text-center font-bold outline-none"/>
+<span className="text-slate-300">~</span>
+<input type="number" placeholder="Max" value={it.upper} onChange={e => updateItem(idx, 'upper', e.target.value)} className="w-16 p-1.5 bg-white rounded-lg border border-slate-200 text-center font-bold outline-none"/>
+</div>
+</td>
+<td className="p-3 text-center">
+{isSmart ? (
+<div className="flex gap-2 justify-center">
+<button onClick={() => updateItem(idx, 'input', 'OK')} className={px-5 py-2 rounded-xl text-[10px] font-black${it.input === 'OK' ? 'bg-emerald-600 text-white shadow-lg' : 'bg-white text-slate-400 border border-slate-200'}}&gt;OK&lt;/button&gt; &lt;button onClick={() =&gt; updateItem(idx, 'input', 'NG')} className={px-5 py-2 rounded-xl text-[10px] font-black ${it.input === 'NG' ? 'bg-rose-600 text-white shadow-lg' : 'bg-white text-slate-400 border border-slate-200'}`}>NG</button>
+</div>
+) : (
+<input type="number" placeholder="측정치" value={it.input} onChange={e => updateItem(idx, 'input', e.target.value)} className="w-24 p-2.5 bg-white rounded-xl text-center font-black border border-slate-200 shadow-sm focus:ring-2 focus:ring-indigo-500 outline-none transition-all"/>
+)}
+</td>
+<td className="p-3 text-center"><button onClick={() => setFormData(p => ({ ...p, items: p.items.filter((_, i) => i !== idx) }))} className="text-slate-300 hover:text-rose-600"><Trash2 size={16}/></button></td>
+</tr>
+);
+})}
+</tbody>
+</table>
+</div>
+<div className="flex flex-col md:flex-row gap-6 items-end">
+<textarea placeholder="자주검사 비고/특이사항..." value={formData.notes} onChange={e => setFormData(p => ({ ...p, notes: e.target.value }))} className="flex-1 p-5 bg-slate-50 rounded-3xl h-24 text-xs font-bold border-none outline-none shadow-inner focus:ring-2 focus:ring-indigo-500"/>
+<button onClick={() => onSave({ ...formData, result: totalRes })} className="w-full md:w-auto px-12 py-5 bg-slate-900 text-white rounded-2xl font-black text-base hover:bg-indigo-700 transition-all flex items-center justify-center gap-3 shadow-xl active:scale-95"><Save size={20} /> 성적서 저장</button>
+</div>
+</div>
+);
+}
